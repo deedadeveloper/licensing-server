@@ -5,6 +5,11 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const HOST = process.env.HOST || '127.0.0.1';
+const LOOPBACK = ['127.0.0.1', 'localhost', '::1'];
+if (!LOOPBACK.includes(HOST) && process.env.ALLOW_REMOTE !== '1') {
+  console.error(`Refusing non-loopback HOST=${HOST}. Set ALLOW_REMOTE=1 only behind a TLS proxy.`);
+  process.exit(1);
+}
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'licensing.sqlite');
