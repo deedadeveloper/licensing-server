@@ -1,0 +1,5 @@
+licensing.sqlite
+*.sqlite
+server.js.bak
+.env
+*.bak

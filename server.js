@@ -4,8 +4,13 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
-const db = new DatabaseSync('licensing.sqlite');
+const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(process.env.PORT || 3000);
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'licensing.sqlite');
+const MAX_BODY = 16 * 1024;
 
+const db = new DatabaseSync(DB_PATH);
 db.exec(`
   CREATE TABLE IF NOT EXISTS licenses (
     key TEXT PRIMARY KEY,
@@ -16,8 +21,55 @@ db.exec(`
   )
 `);
 
+function sendJson(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(obj));
+}
+
+function isAdmin(req) {
+  if (!ADMIN_TOKEN) return false;
+  const given = req.headers['x-admin-token'] || '';
+  const a = Buffer.from(String(given));
+  const b = Buffer.from(ADMIN_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function requireAdmin(req, res) {
+  if (!ADMIN_TOKEN) {
+    sendJson(res, 503, { error: 'ADMIN_TOKEN is not set on the server' });
+    return false;
+  }
+  if (!isAdmin(req)) {
+    sendJson(res, 401, { error: 'Admin token required' });
+    return false;
+  }
+  return true;
+}
+
+function readJsonBody(req, res, done) {
+  let body = '';
+  let tooBig = false;
+  req.on('data', (chunk) => {
+    body += chunk;
+    if (body.length > MAX_BODY) tooBig = true;
+  });
+  req.on('end', () => {
+    if (tooBig) return sendJson(res, 413, { error: 'Body too large' });
+    try {
+      done(JSON.parse(body || '{}'));
+    } catch {
+      sendJson(res, 400, { error: 'Invalid JSON body' });
+    }
+  });
+}
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  let url;
+  try {
+    url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    return sendJson(res, 400, { error: 'Bad URL' });
+  }
 
   if (url.pathname === '/' && req.method === 'GET') {
     const htmlPath = path.join(__dirname, 'public', 'index.html');
@@ -29,104 +81,62 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end(data);
     });
-  }
-  else if (url.pathname === '/health' && req.method === 'GET') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'healthy', database: 'native-sqlite' }));
-  } 
-  else if (url.pathname === '/api/licenses' && req.method === 'GET') {
-    const stmt = db.prepare('SELECT * FROM licenses ORDER BY created_at DESC');
-    const licenses = stmt.all();
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(licenses));
-  }
-  else if (url.pathname === '/licenses' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      try {
-        const { client_name, duration_days } = JSON.parse(body);
-        if (!client_name) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ error: 'client_name is required' }));
-        }
-
-        const key = crypto.randomUUID();
-        let expires_at = null;
-        if (duration_days && !isNaN(duration_days)) {
-          const expDate = new Date();
-          expDate.setDate(expDate.getDate() + Number(duration_days));
-          expires_at = expDate.toISOString().slice(0, 19).replace('T', ' ');
-        }
-
-        const stmt = db.prepare('INSERT INTO licenses (key, client_name, status, expires_at) VALUES (?, ?, ?, ?)');
-        stmt.run(key, client_name, 'active', expires_at);
-
-        res.writeHead(201, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ key, client_name, status: 'active', expires_at }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid JSON body' }));
+  } else if (url.pathname === '/health' && req.method === 'GET') {
+    sendJson(res, 200, { status: 'healthy', database: 'native-sqlite' });
+  } else if (url.pathname === '/api/licenses' && req.method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    const licenses = db.prepare('SELECT * FROM licenses ORDER BY created_at DESC').all();
+    sendJson(res, 200, licenses);
+  } else if ((url.pathname === '/licenses' || url.pathname === '/api/licenses') && req.method === 'POST') {
+    if (!requireAdmin(req, res)) return;
+    readJsonBody(req, res, ({ client_name, duration_days }) => {
+      const name = typeof client_name === 'string' ? client_name.trim() : '';
+      if (!name || name.length > 200) {
+        return sendJson(res, 400, { error: 'client_name is required (max 200 chars)' });
       }
+      let expires_at = null;
+      if (duration_days !== undefined && duration_days !== null && duration_days !== '') {
+        const days = Number(duration_days);
+        if (!Number.isInteger(days) || days < 1 || days > 3650) {
+          return sendJson(res, 400, { error: 'duration_days must be a whole number 1-3650' });
+        }
+        const expDate = new Date();
+        expDate.setDate(expDate.getDate() + days);
+        expires_at = expDate.toISOString().slice(0, 19).replace('T', ' ');
+      }
+      const key = crypto.randomUUID();
+      db.prepare('INSERT INTO licenses (key, client_name, status, expires_at) VALUES (?, ?, ?, ?)')
+        .run(key, name, 'active', expires_at);
+      sendJson(res, 201, { key, client_name: name, status: 'active', expires_at });
     });
-  }
-  else if (url.pathname.startsWith('/verify/') && req.method === 'GET') {
-    const key = url.pathname.split('/')[2];
-    if (!key) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: 'License key required' }));
-    }
-
-    const stmt = db.prepare('SELECT * FROM licenses WHERE key = ?');
-    const license = stmt.get(key);
-
-    if (!license) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ valid: false, error: 'License not found' }));
-    }
-
+  } else if (url.pathname.startsWith('/verify/') && req.method === 'GET') {
+    const key = decodeURIComponent(url.pathname.slice('/verify/'.length));
+    if (!key) return sendJson(res, 400, { valid: false, error: 'License key required' });
+    const license = db.prepare('SELECT status, expires_at FROM licenses WHERE key = ?').get(key);
+    if (!license) return sendJson(res, 404, { valid: false, error: 'License not found' });
     if (license.status !== 'active') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ valid: false, error: `License is ${license.status}`, license }));
+      return sendJson(res, 200, { valid: false, error: `License is ${license.status}` });
     }
-
-    if (license.expires_at) {
-      const now = new Date();
-      const expiration = new Date(license.expires_at + 'Z');
-      if (now > expiration) {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ valid: false, error: 'License has expired', license }));
-      }
+    if (license.expires_at && new Date() > new Date(license.expires_at + 'Z')) {
+      return sendJson(res, 200, { valid: false, error: 'License has expired' });
     }
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ valid: true, license }));
-  }
-  else if (url.pathname.startsWith('/revoke/') && req.method === 'POST') {
-    const key = url.pathname.split('/')[2];
-    if (!key) {
-      res.writeHead(400, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ error: 'License key required' }));
-    }
-
-    const stmt = db.prepare('UPDATE licenses SET status = ? WHERE key = ?');
-    const result = stmt.run('revoked', key);
-
+    sendJson(res, 200, { valid: true, expires_at: license.expires_at });
+  } else if (url.pathname.startsWith('/revoke/') && req.method === 'POST') {
+    if (!requireAdmin(req, res)) return;
+    const key = decodeURIComponent(url.pathname.slice('/revoke/'.length));
+    if (!key) return sendJson(res, 400, { error: 'License key required' });
+    const result = db.prepare('UPDATE licenses SET status = ? WHERE key = ?').run('revoked', key);
     if (result.changes > 0) {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, message: `License ${key} has been revoked` }));
+      sendJson(res, 200, { success: true, message: `License ${key} has been revoked` });
     } else {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: 'License not found' }));
+      sendJson(res, 404, { success: false, error: 'License not found' });
     }
-  }
-  else {
-    res.writeHead(404, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Not Found' }));
+  } else {
+    sendJson(res, 404, { error: 'Not Found' });
   }
 });
 
-const PORT = 3000;
-server.listen(PORT, () => {
-  console.log(`Licensing server running on port ${PORT} with Static HTML/CSS Dashboard`);
+server.listen(PORT, HOST, () => {
+  console.log(`Licensing server running on http://${HOST}:${PORT}`);
+  if (!ADMIN_TOKEN) console.log('WARNING: ADMIN_TOKEN not set, admin endpoints disabled');
 });
