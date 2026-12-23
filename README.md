@@ -1,12 +1,12 @@
 # Licensing Server
 
-A small, readable license-key server you can run, test, break, and learn from.
+A small, readable license-key server, published for review and portfolio purposes.
 
 Issue a key, verify it from another app, revoke it when needed, and see the whole flow without a big framework getting in the way. Built with plain Node.js and SQLite — no npm dependencies to install.
 
-> **Play with it.** Clone it, run it locally, make test keys, wire it into a side project, and see how licensing works end to end. That is what this repo is for right now.
+> **All rights reserved.** This source is public so the work can be reviewed. No license is granted to use, copy, modify, host, or distribute it without written permission from Derrick Smith.
 >
-> This is an early, local-first version. It is great for learning, prototypes, and personal tools. Before using it for paying customers in production, read the security notes below and consider the planned Cloudflare Worker + D1 version.
+> This is an early, local-first version of business software under active development.
 
 ## What it does
 
@@ -279,7 +279,7 @@ You are still responsible for deployment safety:
 
 ## Ideas to try
 
-Fork it and play:
+Planned directions:
 
 - Add a product or plan field to each license.
 - Add seat limits or device activations.
@@ -289,7 +289,7 @@ Fork it and play:
 - Connect verification to your own desktop, Android, or web app.
 - Write tests around expiry and revoked-key behavior.
 
-Small, readable changes are welcome. Please do not commit real tokens, real client data, or a populated database in a pull request or issue.
+Feedback is welcome. Please do not submit real tokens, real client data, or a populated database in an issue.
 
 ## Roadmap
 
@@ -301,4 +301,10 @@ Until then, this Node + SQLite version is the simple local edition: easy to insp
 
 Early and actively evolving. Expect the API and storage layout to change as the hosted version takes shape.
 
-If you try it, break it, or build something with it, feedback is welcome.
+Feedback is welcome.
+
+## License
+
+Copyright (c) 2026 Derrick Smith. All rights reserved.
+
+No license is granted to use, copy, modify, host, or distribute this software without written permission from the copyright holder. See [LICENSE](LICENSE).
